@@ -1,14 +1,20 @@
 package webhook
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
 	"net/http"
+	"time"
+
+	"github.com/TobiasRohrer/sentinel-ops/internal/queue"
+	"github.com/google/uuid"
 )
 
 type Handler struct {
 	Secret string
+	Queue  JobQueue
 }
 
 type PullRequestPayload struct {
@@ -28,6 +34,11 @@ type PullRequest struct {
 
 type Head struct {
 	SHA string `json:"sha"`
+}
+
+type JobQueue interface {
+	IsDuplicate(ctx context.Context, deliveryID string) (bool, error)
+	EnqueueJob(ctx context.Context, job queue.JobPayload) error
 }
 
 func (h *Handler) HandleWebHook(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +72,24 @@ func (h *Handler) HandleWebHook(w http.ResponseWriter, r *http.Request) {
 	log.Println(payload.Number)
 	log.Println(payload.PullRequest)
 	log.Println(payload.Repository.FullName)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	dup, err := h.Queue.IsDuplicate(ctx, devHead)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	if dup {
+		log.Println(dup)
+		w.WriteHeader(200)
+		return
+	}
+	job := queue.JobPayload{JobID: uuid.NewString(), DeliveryID: devHead, Repo: payload.Repository.FullName, PRNumber: payload.Number, Action: payload.Action, CommitSHA: payload.PullRequest.Head.SHA}
+	err = h.Queue.EnqueueJob(ctx, job)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
 	w.WriteHeader(202)
 	return
 }
